@@ -31,6 +31,10 @@ class PrefixRecipeTests(unittest.TestCase):
         self.recipe['experimental_cameras'] = []
         with self.assertRaisesRegex(ValueError, 'dedicated camera experiment'):
             prefix.validate_recipe(self.recipe)
+        del self.recipe['experimental_cameras']
+        self.recipe['experimental_navigation'] = {}
+        with self.assertRaisesRegex(ValueError, 'dedicated camera experiment'):
+            prefix.validate_recipe(self.recipe)
 
     def test_rejects_invalid_seed_prefix_or_actor_roles(self):
         for change in ('seed', 'prefix', 'role'):

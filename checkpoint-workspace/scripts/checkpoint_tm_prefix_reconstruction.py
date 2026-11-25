@@ -54,7 +54,7 @@ def validate_prefix(prefix, map_name, specs):
 def validate_recipe(recipe, *, allow_experimental_camera=False):
     if not isinstance(recipe, dict) or recipe.get('schema') != SCHEMA:
         raise ValueError('unsupported recipe')
-    if ('experimental_camera' in recipe or 'experimental_cameras' in recipe) and not allow_experimental_camera:
+    if any(key in recipe for key in ('experimental_camera', 'experimental_cameras', 'experimental_navigation')) and not allow_experimental_camera:
         raise ValueError('experimental camera recipe requires the dedicated camera experiment')
     if recipe.get('map') not in ('Town01', 'Town02') or recipe.get('identity') != common.fingerprint(recipe.get('map')):
         raise ValueError('selected map or artifacts differ')
