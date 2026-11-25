@@ -58,11 +58,12 @@ class PassiveCameraExperiment(SameEpisodeTrafficCheckpoint):
         return before, weather
 
 
-def start_camera(world, transform):
+def start_camera(world, transform, parent=None):
     blueprint = world.get_blueprint_library().find('sensor.camera.rgb')
     for key, value in {'image_size_x': '640', 'image_size_y': '360', 'fov': '80', 'sensor_tick': '0.0'}.items():
         blueprint.set_attribute(key, value)
-    camera = world.spawn_actor(blueprint, transform)
+    camera = (world.spawn_actor(blueprint, transform) if parent is None else
+              world.spawn_actor(blueprint, transform, attach_to=parent))
     images = queue.Queue()
     camera.listen(images.put)
     PassiveCameraExperiment.camera_id = camera.id
@@ -101,6 +102,7 @@ def main():
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--tm-port', type=int, required=True)
     parser.add_argument('--output', required=True)
+    parser.add_argument('--camera-view', choices=('overhead', 'ego-front'), default='overhead')
     args = parser.parse_args()
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -109,7 +111,7 @@ def main():
     original = client.get_world().get_settings()
     actors, tm, camera = {}, None, None
     report = {'scope': 'experimental controlled Town01; one passive RGB camera, ego and reactive TM vehicle',
-              'failure': None, 'sensor_state_checkpointed': False}
+              'failure': None, 'sensor_state_checkpointed': False, 'camera_view': args.camera_view}
     # This substitution is local to the experiment process only.
     reactive.SameEpisodeTrafficCheckpoint = PassiveCameraExperiment
     try:
@@ -119,7 +121,13 @@ def main():
         transform = carla.Transform(carla.Location(x=(point_a.x + point_b.x) / 2,
                                                     y=(point_a.y + point_b.y) / 2 + 4, z=40),
                                     carla.Rotation(pitch=-90))
-        camera, images = start_camera(world, transform)
+        if args.camera_view == 'ego-front':
+            transform = carla.Transform(carla.Location(x=1.5, z=1.6))
+        report['camera'] = {'attachment': 'expert' if args.camera_view == 'ego-front' else None,
+            'transform': {'x': transform.location.x, 'y': transform.location.y, 'z': transform.location.z,
+                          'pitch': transform.rotation.pitch, 'yaw': transform.rotation.yaw, 'roll': transform.rotation.roll},
+            'image_size_x': 640, 'image_size_y': 360, 'fov': 80, 'sensor_tick': 0.0}
+        camera, images = start_camera(world, transform, actors['expert'] if args.camera_view == 'ego-front' else None)
         weather = common.get_weather(world)
         buffer = rolling.ReactivePrefixBuffer(world)
         source, chosen = [], None
@@ -148,7 +156,7 @@ def main():
             recipe['tm_seed'], recipe['actors'], recipe['initial_weather'], recipe.get('tm_config'))
         if fixed_props.canonical(guard['records']) != recipe['fixed_props']:
             raise RuntimeError('fixed props differ')
-        camera, images = start_camera(world, transform)
+        camera, images = start_camera(world, transform, actors['expert'] if args.camera_view == 'ego-front' else None)
         for action in recipe['prefix']:
             tick_image(client, world, actors, action, images)
         checkpoint = PassiveCameraExperiment(client, world, tm, actors, guard)

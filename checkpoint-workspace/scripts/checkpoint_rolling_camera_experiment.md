@@ -1,7 +1,7 @@
 # Controlled rolling checkpoint with an RGB camera
 
 `checkpoint_rolling_camera_experiment.py` is an experiment, not a supported
-checkpoint API. It tests one passive, fixed RGB camera alongside a manually
+checkpoint API. It tests one passive RGB camera, fixed overhead or rigidly mounted at the ego front, alongside a manually
 controlled ego and one reactive Traffic Manager vehicle. It locally replaces
 only the experiment process's checkpoint guard with a guard that permits that
 one camera; the production coordinator continues to reject sensors. No camera
@@ -17,15 +17,17 @@ matching `PYTHONPATH` and starting that server:
 
 ```sh
 python checkpoint-workspace/scripts/checkpoint_rolling_camera_experiment.py \
-  --port 47000 --tm-port 9700 --output /tmp/camera-experiment-new
+  --camera-view ego-front --port 47000 --tm-port 9700 --output /tmp/camera-experiment-new
 ```
 
 The output includes `checkpoint.json`, `report.json`, `original.mp4`,
 `reconstructed.mp4` and `side_by_side.mp4`. Both videos use real camera frames
 captured during simulation and are aligned to corresponding physics ticks.
 
-This does not establish support for dynamic cameras, attached cameras, camera
-settings or timing changes, multiple sensors, GNSS/IMU, walkers, ScenarioRunner,
+The report records the chosen attachment, relative transform and camera attributes,
+but these are not stored in the checkpoint recipe or used by a general restore API.
+
+This does not establish support for arbitrary dynamic cameras, camera settings or timing changes, multiple sensors, GNSS/IMU, walkers, ScenarioRunner,
 policy inference or arbitrary checkpoint restoration. GPU image values may
 vary even if vehicle state matches. Sensor lifecycle, calibration, frame
 latency and model observation history require separate investigation before
@@ -39,3 +41,14 @@ sampled vehicle, vehicle-control and traffic-light trace matched exactly. None
 of the raw RGB frames were byte-identical; mean absolute RGB component error
 was 0.155 on a 0–255 scale (worst frame mean: 0.213). These numbers describe
 this one fixed-camera run and do not establish deterministic image output.
+
+## Ego-front result (2026-11-25)
+
+With one rigid camera attached to the ego, another controlled Town01 run
+selected a checkpoint 5.95 seconds before the synthetic trigger. The checkpoint
+boundary and sampled vehicle, control and traffic-light trace matched exactly
+across 199 continuation frames. None of the raw RGB frames were byte-identical;
+the average absolute RGB component error was 0.210 on the 0–255 scale, and the
+largest individual frame's mean error was 0.574. The ego moved during the
+continuation. This does not verify the temporal input history or behavior of a
+policy, and the camera configuration is not part of the checkpoint recipe.
