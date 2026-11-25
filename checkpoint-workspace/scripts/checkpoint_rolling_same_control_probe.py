@@ -6,9 +6,8 @@ import math
 import sys
 from pathlib import Path
 
-root = Path(__file__).resolve().parents[3]
-sys.path[:0] = [str(root / 'scripts'), str(root / 'deterministic-cpt/checkpoint-workspace/scripts'),
-                str(root / 'deterministic-cpt/PythonAPI/examples')]
+root = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(root / 'checkpoint-workspace/scripts'), str(root / 'PythonAPI/examples')]
 import carla
 import checkpoint_rolling as rolling
 import checkpoint_scenario_bundle as common
