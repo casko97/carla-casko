@@ -39,7 +39,7 @@ def validate_navigation_config(config):
 
 
 class NavigationCheckpoint(SameEpisodeTrafficCheckpoint):
-    """Experiment-only guard for exactly two RGB cameras, IMU and GNSS."""
+    """Experiment-only guard for the declared RGB cameras, IMU and GNSS."""
     sensor_types = None
 
     def _check_world(self):
@@ -66,9 +66,9 @@ class NavigationCheckpoint(SameEpisodeTrafficCheckpoint):
         return frame, weather
 
 
-def start_sensors(world, actors, camera_configs, nav_config):
+def start_sensors(world, actors, camera_configs, nav_config, camera_backend=multi):
     nav_config = validate_navigation_config(nav_config)
-    cameras, camera_queues = multi.start_cameras(world, actors, camera_configs)
+    cameras, camera_queues = camera_backend.start_cameras(world, actors, camera_configs)
     sensors, nav_queues = dict(cameras), {}
     try:
         pose = nav_config['transform']
@@ -108,8 +108,8 @@ def forward_speed(actor):
             velocity.y * math.cos(pitch) * math.sin(yaw) + velocity.z * math.sin(pitch))
 
 
-def step(client, world, actors, action, camera_queues, nav_queues):
-    observed, images = multi.step(client, world, actors, action, camera_queues)
+def step(client, world, actors, action, camera_queues, nav_queues, camera_backend=multi):
+    observed, images = camera_backend.step(client, world, actors, action, camera_queues)
     frame = world.get_snapshot().frame
     gps = _for_frame(nav_queues['GPS'], frame, 'GPS')
     imu = _for_frame(nav_queues['IMU'], frame, 'IMU')
