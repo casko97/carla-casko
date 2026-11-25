@@ -14,9 +14,8 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-PROJECT = ROOT / 'deterministic-cpt'
-ENGINE = ROOT.parent / 'carla-casko-engine'
+PROJECT = Path(__file__).resolve().parents[2]
+ENGINE = Path(os.environ.get('UE4_ROOT', str(PROJECT.parent.parent / 'carla-casko-engine')))
 sys.path.insert(0, str(PROJECT / 'PythonAPI/examples'))
 import carla
 import vehicle_physics_checkpoint as single

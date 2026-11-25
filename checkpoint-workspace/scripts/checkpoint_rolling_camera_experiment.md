@@ -1,0 +1,41 @@
+# Controlled rolling checkpoint with an RGB camera
+
+`checkpoint_rolling_camera_experiment.py` is an experiment, not a supported
+checkpoint API. It tests one passive, fixed RGB camera alongside a manually
+controlled ego and one reactive Traffic Manager vehicle. It locally replaces
+only the experiment process's checkpoint guard with a guard that permits that
+one camera; the production coordinator continues to reject sensors. No camera
+state is serialized in the recipe. The experiment recreates the same camera
+before replaying the complete initialization prefix and compares captured
+vehicle state, traffic controls and traffic lights. It also captures the actual
+frame-synchronized RGB output on both runs. Exact pixel equality is reported
+separately and is not a requirement for vehicle-state equality.
+
+Use only a dedicated GPU-rendered server matching this CARLA worktree and
+Python API; the script reloads its world. For example, after setting the
+matching `PYTHONPATH` and starting that server:
+
+```sh
+python checkpoint-workspace/scripts/checkpoint_rolling_camera_experiment.py \
+  --port 47000 --tm-port 9700 --output /tmp/camera-experiment-new
+```
+
+The output includes `checkpoint.json`, `report.json`, `original.mp4`,
+`reconstructed.mp4` and `side_by_side.mp4`. Both videos use real camera frames
+captured during simulation and are aligned to corresponding physics ticks.
+
+This does not establish support for dynamic cameras, attached cameras, camera
+settings or timing changes, multiple sensors, GNSS/IMU, walkers, ScenarioRunner,
+policy inference or arbitrary checkpoint restoration. GPU image values may
+vary even if vehicle state matches. Sensor lifecycle, calibration, frame
+latency and model observation history require separate investigation before
+using this in Bench2Drive or enabling it in the feedback pipeline.
+
+## Controlled result (2026-11-25)
+
+One Town01 run selected a checkpoint 5.95 seconds before the synthetic trigger
+and compared 199 continuation frames. The reconstructed boundary and the
+sampled vehicle, vehicle-control and traffic-light trace matched exactly. None
+of the raw RGB frames were byte-identical; mean absolute RGB component error
+was 0.155 on a 0–255 scale (worst frame mean: 0.213). These numbers describe
+this one fixed-camera run and do not establish deterministic image output.
