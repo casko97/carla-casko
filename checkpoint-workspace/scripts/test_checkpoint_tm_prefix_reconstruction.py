@@ -22,6 +22,12 @@ class PrefixRecipeTests(unittest.TestCase):
     def test_accepts_restricted_recipe(self):
         self.assertIs(prefix.validate_recipe(self.recipe), self.recipe)
 
+    def test_camera_recipe_requires_explicit_experiment_opt_in(self):
+        self.recipe['experimental_camera'] = {'schema': 'test'}
+        with self.assertRaisesRegex(ValueError, 'dedicated camera experiment'):
+            prefix.validate_recipe(self.recipe)
+        self.assertIs(prefix.validate_recipe(self.recipe, allow_experimental_camera=True), self.recipe)
+
     def test_rejects_invalid_seed_prefix_or_actor_roles(self):
         for change in ('seed', 'prefix', 'role'):
             recipe = copy.deepcopy(self.recipe)

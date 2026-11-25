@@ -8,6 +8,7 @@ Use only a dedicated GPU-rendered checkpoint server: the world is reloaded.
 """
 import argparse
 import hashlib
+import math
 import json
 from pathlib import Path
 import queue
@@ -70,6 +71,35 @@ def start_camera(world, transform, parent=None):
     return camera, images
 
 
+
+def validate_camera_config(config):
+    """Validate only the two camera layouts supported by this experiment."""
+    keys = {'schema', 'blueprint', 'attachment', 'transform', 'image_size_x', 'image_size_y', 'fov', 'sensor_tick'}
+    if not isinstance(config, dict) or set(config) != keys:
+        raise ValueError('invalid experimental camera configuration')
+    if (config['schema'] != 'experimental-rgb-camera-v1' or config['blueprint'] != 'sensor.camera.rgb' or
+            config['attachment'] not in (None, 'expert') or
+            type(config['image_size_x']) is not int or config['image_size_x'] != 640 or
+            type(config['image_size_y']) is not int or config['image_size_y'] != 360 or
+            type(config['fov']) not in (int, float) or config['fov'] != 80 or
+            type(config['sensor_tick']) not in (int, float) or config['sensor_tick'] != 0):
+        raise ValueError('unsupported experimental camera configuration')
+    pose = config['transform']
+    if (not isinstance(pose, dict) or set(pose) != {'x', 'y', 'z', 'pitch', 'yaw', 'roll'} or
+            any(type(value) not in (int, float) or not math.isfinite(value) for value in pose.values())):
+        raise ValueError('invalid experimental camera transform')
+    return config
+
+
+def start_camera_from_config(world, actors, config):
+    config = validate_camera_config(config)
+    pose = config['transform']
+    transform = carla.Transform(carla.Location(x=pose['x'], y=pose['y'], z=pose['z']),
+                                carla.Rotation(pitch=pose['pitch'], yaw=pose['yaw'], roll=pose['roll']))
+    parent = actors['expert'] if config['attachment'] == 'expert' else None
+    return start_camera(world, transform, parent)
+
+
 def tick_image(client, world, actors, action, images):
     observation = sample(client, world, actors, action)
     frame = world.get_snapshot().frame
@@ -123,12 +153,21 @@ def main():
                                     carla.Rotation(pitch=-90))
         if args.camera_view == 'ego-front':
             transform = carla.Transform(carla.Location(x=1.5, z=1.6))
-        report['camera'] = {'attachment': 'expert' if args.camera_view == 'ego-front' else None,
+        report['camera'] = {'schema': 'experimental-rgb-camera-v1', 'blueprint': 'sensor.camera.rgb', 'attachment': 'expert' if args.camera_view == 'ego-front' else None,
             'transform': {'x': transform.location.x, 'y': transform.location.y, 'z': transform.location.z,
                           'pitch': transform.rotation.pitch, 'yaw': transform.rotation.yaw, 'roll': transform.rotation.roll},
             'image_size_x': 640, 'image_size_y': 360, 'fov': 80, 'sensor_tick': 0.0}
-        camera, images = start_camera(world, transform, actors['expert'] if args.camera_view == 'ego-front' else None)
+        validate_camera_config(report['camera'])
+        camera, images = start_camera_from_config(world, actors, report['camera'])
         weather = common.get_weather(world)
+        original_prepare = reactive.prepare_running_checkpoint
+        # This wrapper affects only this experiment, leaving the production
+        # recipe and sensor guards unchanged.
+        def prepare_with_camera(*prepare_args, **prepare_kwargs):
+            recipe, slot = original_prepare(*prepare_args, **prepare_kwargs)
+            recipe['experimental_camera'] = json.loads(json.dumps(report['camera'], allow_nan=False))
+            return recipe, slot
+        reactive.prepare_running_checkpoint = prepare_with_camera
         buffer = rolling.ReactivePrefixBuffer(world)
         source, chosen = [], None
         for index in range(220):
@@ -148,7 +187,15 @@ def main():
         if not tail or tail[0]['frame'] != chosen.frame + 1:
             raise RuntimeError('missing source continuation')
         recipe = chosen.recipe()
-        common.atomic_create(output / 'checkpoint.json', recipe)
+        with (output / 'checkpoint.json').open('xb') as handle:
+            handle.write(chosen.recipe_bytes)
+        saved_bytes = (output / 'checkpoint.json').read_bytes()
+        if hashlib.sha256(saved_bytes).hexdigest() != chosen.sha256:
+            raise RuntimeError('saved checkpoint digest differs from selected recipe')
+        recipe = json.loads(saved_bytes)
+        reactive.validate_recipe(recipe, allow_experimental_camera=True)
+        validate_camera_config(recipe.get('experimental_camera'))
+        report['camera_config_reloaded_from_artifact'] = True
         camera.stop(); camera.destroy(); camera = None
         reactive.close(tm, actors, args.tm_port)
         actors, tm = {}, None
@@ -156,7 +203,7 @@ def main():
             recipe['tm_seed'], recipe['actors'], recipe['initial_weather'], recipe.get('tm_config'))
         if fixed_props.canonical(guard['records']) != recipe['fixed_props']:
             raise RuntimeError('fixed props differ')
-        camera, images = start_camera(world, transform, actors['expert'] if args.camera_view == 'ego-front' else None)
+        camera, images = start_camera_from_config(world, actors, recipe['experimental_camera'])
         for action in recipe['prefix']:
             tick_image(client, world, actors, action, images)
         checkpoint = PassiveCameraExperiment(client, world, tm, actors, guard)
