@@ -171,6 +171,13 @@ def prepare_running_checkpoint(client, world, tm, actors, guard, specs, seed, pr
     this prefix, fixed weather and props from initialization, and prevented
     other mutation. Observable boundary matching cannot prove hidden TM state.
     """
+    return _prepare_running_checkpoint(client, world, tm, actors, guard, specs, seed,
+                                       prefix, initial_weather, tm_config, SameEpisodeTrafficCheckpoint)
+
+
+def _prepare_running_checkpoint(client, world, tm, actors, guard, specs, seed, prefix,
+                                initial_weather, tm_config, checkpoint_factory):
+    """Shared preparation for explicitly guarded research workflows."""
     map_name = world.get_map().name.rsplit('/', 1)[-1]
     identity = common.fingerprint(map_name)
     skeleton = {'schema': SCHEMA, 'map': map_name, 'identity': identity, 'tm_seed': seed,
@@ -187,7 +194,7 @@ def prepare_running_checkpoint(client, world, tm, actors, guard, specs, seed, pr
         if actor.type_id != spec['blueprint'] or actor.attributes.get('sticky_control', 'false').lower() != 'false' or any(
                 actor.attributes.get(key) != value for key, value in spec.get('attributes', {}).items()):
             raise ValueError('live vehicle does not match its declared blueprint or attributes')
-    checkpoint = SameEpisodeTrafficCheckpoint(client, world, tm, actors, guard)
+    checkpoint = checkpoint_factory(client, world, tm, actors, guard)
     frame = checkpoint.capture()
     skeleton['boundary'] = boundary(world, actors, traffic_labels(specs))
     if world.get_snapshot().frame != frame:
