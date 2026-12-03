@@ -102,3 +102,84 @@ def test_false_destroy_and_snapshot_failure_invalidate_recorder():
         r.begin_tick({'brake': 1.0})
     with pytest.raises(RuntimeError, match='invalid'):
         r.export()
+
+
+def test_control_batch_records_response_and_observed_control(monkeypatch):
+    import checkpoint_tm_mutation_recorder as module
+    world = SimpleNamespace(frame=42)
+    world.get_snapshot = lambda: SimpleNamespace(frame=world.frame)
+    def tick():
+        world.frame += 1
+        return world.frame
+    world.tick = tick
+    actor = SimpleNamespace(id=10, get_control=lambda: SimpleNamespace(throttle=0., steer=0., brake=1.,
+        hand_brake=False, reverse=False, manual_gear_shift=False, gear=1))
+    seen = []
+    client = SimpleNamespace(apply_batch_sync=lambda commands, tick: seen.append((commands, tick)) or [SimpleNamespace(error='')])
+    monkeypatch.setattr(module, '_make_control_command', lambda actor_id, control: (actor_id, control))
+    r = MutationRecorder(world)
+    r.begin_tick({'brake': 1.0})
+    r.apply_control_and_tick(client, actor)
+    result = r.export()
+    assert result['schema'] == 'controlled-tm-mutation-observations-v2'
+    control = result['ticks'][0]['control_batch']
+    assert seen == [([(10, {'brake': 1.0})], False)]
+    assert control['response_errors'] == [''] and control['frame_after_response'] == 42
+    assert control['tick_return'] == control['frame_after_tick'] == 43
+    assert control['observed_control']['brake'] == 1.
+
+
+@pytest.mark.parametrize('mode', ['batch_error', 'response_frame_race', 'wrong_response_count'])
+def test_control_batch_failure_prevents_tick_and_invalidates_recording(monkeypatch, mode):
+    import checkpoint_tm_mutation_recorder as module
+    world = SimpleNamespace(frame=42, tick_calls=0)
+    world.get_snapshot = lambda: SimpleNamespace(frame=world.frame)
+    def tick():
+        world.tick_calls += 1
+        world.frame += 1
+        return world.frame
+    world.tick = tick
+    actor = SimpleNamespace(id=10)
+    def apply(commands, tick):
+        if mode == 'response_frame_race':
+            world.frame += 1
+        if mode == 'wrong_response_count':
+            return []
+        return [SimpleNamespace(error='failure' if mode == 'batch_error' else '')]
+    monkeypatch.setattr(module, '_make_control_command', lambda actor_id, control: None)
+    r = MutationRecorder(world)
+    r.begin_tick({'brake': 1.0})
+    with pytest.raises(RuntimeError):
+        r.apply_control_and_tick(SimpleNamespace(apply_batch_sync=apply), actor)
+    assert world.tick_calls == 0
+    assert 'error' in r.pending['control_batch']
+    with pytest.raises(RuntimeError, match='invalid'):
+        r.export()
+
+
+@pytest.mark.parametrize('change', ['missing', 'actor', 'response', 'frame', 'control', 'observed'])
+def test_projection_requires_consistent_v2_batch_evidence(change):
+    data, actors, config = make_capture()
+    data['schema'] = 'controlled-tm-mutation-observations-v2'
+    for tick in data['ticks']:
+        tick['control_batch'] = {'actor_id': 10, 'requested_control': tick['requested_control'],
+            'frame_before': tick['frame_before'], 'frame_after_response': tick['frame_before'],
+            'response_errors': [''], 'tick_return': tick['frame_after'],
+            'frame_after_tick': tick['frame_after'], 'observed_control': {'throttle': 0., 'steer': 0., 'brake': 1.,
+                'hand_brake': False, 'reverse': False, 'manual_gear_shift': False, 'gear': 1}}
+    assert project(data, actors, config)['frames']
+    batch = data['ticks'][0]['control_batch']
+    if change == 'missing':
+        del data['ticks'][0]['control_batch']
+    elif change == 'actor':
+        batch['actor_id'] = 999
+    elif change == 'response':
+        batch['response_errors'] = ['error']
+    elif change == 'frame':
+        batch['frame_after_response'] += 1
+    elif change == 'control':
+        batch['requested_control'] = {'throttle': 1.0}
+    else:
+        batch['observed_control']['brake'] = .5
+    with pytest.raises(ValueError, match='control batch'):
+        project(data, actors, config)

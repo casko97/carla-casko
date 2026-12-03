@@ -5,7 +5,37 @@ instrumentation, not a simulator snapshot or a complete benchmark journal.
 """
 import copy
 import json
+import math
 import threading
+
+
+def _make_control_command(actor_id, requested):
+    import carla
+    return carla.command.ApplyVehicleControl(actor_id, carla.VehicleControl(**requested))
+
+
+def _valid_observed_control(requested, observed):
+    numeric = ('throttle', 'steer', 'brake')
+    flags = ('hand_brake', 'reverse', 'manual_gear_shift')
+    if not isinstance(requested, dict) or not isinstance(observed, dict) or set(observed) != set(numeric + flags + ('gear',)):
+        return False
+    if any(type(observed[name]) not in (int, float) or not math.isfinite(observed[name]) for name in numeric):
+        return False
+    if any(type(observed[name]) is not bool for name in flags) or type(observed['gear']) is not int:
+        return False
+    for name, value in requested.items():
+        if name in numeric:
+            if type(value) not in (int, float) or not math.isfinite(value) or abs(observed[name] - value) > 1e-5:
+                return False
+        elif name in flags:
+            if type(value) is not bool or observed[name] != value:
+                return False
+        elif name == 'gear':
+            if type(value) is not int or observed[name] != value:
+                return False
+        else:
+            return False
+    return True
 
 
 class MutationRecorder:
@@ -90,6 +120,47 @@ class MutationRecorder:
             self.failed = True
         return result
 
+    def apply_control_and_tick(self, client, actor):
+        """Submit one recorded control batch and tick exactly once.
+
+        The batch response confirms CARLA accepted the command; the later
+        observed control is a diagnostic sample, not the physics input itself.
+        """
+        self._check()
+        if self.pending is None or 'control_batch' in self.pending:
+            self.failed = True
+            raise RuntimeError('control batch requires one unfinished recorded tick')
+        before = self._frame()
+        if before != self.pending['frame_before']:
+            self.failed = True
+            raise RuntimeError('world advanced before control batch')
+        requested = copy.deepcopy(self.pending['requested_control'])
+        batch = {'actor_id': actor.id, 'requested_control': requested, 'frame_before': before}
+        self.pending['control_batch'] = batch
+        try:
+            command = _make_control_command(actor.id, requested)
+            responses = client.apply_batch_sync([command], False)
+            batch['response_errors'] = [str(response.error) for response in responses]
+            batch['frame_after_response'] = self._frame()
+            if len(responses) != 1 or any(response.error for response in responses):
+                raise RuntimeError('control batch returned an error or wrong response count')
+            if batch['frame_after_response'] != before:
+                raise RuntimeError('world advanced while applying control batch')
+            batch['tick_return'] = self.world.tick()
+            batch['frame_after_tick'] = self._frame()
+            if batch['tick_return'] != before + 1 or batch['frame_after_tick'] != batch['tick_return']:
+                raise RuntimeError('control tick advanced unexpectedly')
+            observed = actor.get_control()
+            batch['observed_control'] = {name: getattr(observed, name) for name in
+                ('throttle', 'steer', 'brake', 'hand_brake', 'reverse', 'manual_gear_shift', 'gear')}
+            if self._frame() != batch['frame_after_tick']:
+                raise RuntimeError('world advanced while sampling observed control')
+            self.end_tick()
+        except Exception as exc:
+            self.failed = True
+            batch['error'] = {'type': type(exc).__name__, 'message': str(exc)}
+            raise
+
     def end_tick(self):
         self._check()
         if self.pending is None:
@@ -107,12 +178,17 @@ class MutationRecorder:
         self._check()
         if self.pending is not None:
             raise RuntimeError('cannot export an unfinished tick')
-        return copy.deepcopy({'schema': 'controlled-tm-mutation-observations-v1',
+        has_batches = ['control_batch' in tick for tick in self.ticks]
+        if any(has_batches) and not all(has_batches):
+            raise RuntimeError('cannot mix recorded and unrecorded control batches')
+        schema = ('controlled-tm-mutation-observations-v2' if has_batches and all(has_batches) else
+                  'controlled-tm-mutation-observations-v1')
+        return copy.deepcopy({'schema': schema,
             'operations': self.operations, 'ticks': self.ticks,
             'replayable_journal': False,
             'limitations': ['only explicitly routed lifecycle calls are recorded',
                 'initial actor creation and setup are outside this recording',
-                'requested controls are not independently captured at the server application path',
+                'control batches are captured only when explicitly routed through the recorder',
                 'None responses acknowledge no error in the Python call, not TM internal state',
                 'same frame does not establish atomicity; failures may leave partial mutations',
                 'external mutations, ScenarioRunner, sensor queues and contacts are not captured']})
@@ -125,7 +201,7 @@ def derive_controlled_journal(capture, actors, initial, initial_ids, tm_config, 
     mutation. The result is not a general benchmark replay journal.
     """
     import checkpoint_tm_lifecycle_experiment as lifecycle
-    if not isinstance(capture, dict) or capture.get('schema') != 'controlled-tm-mutation-observations-v1' or capture.get('replayable_journal') is not False:
+    if not isinstance(capture, dict) or capture.get('schema') not in ('controlled-tm-mutation-observations-v1', 'controlled-tm-mutation-observations-v2') or capture.get('replayable_journal') is not False:
         raise ValueError('unsupported mutation capture')
     operations, ticks = capture.get('operations'), capture.get('ticks')
     if not isinstance(operations, list) or not isinstance(ticks, list) or not ticks:
@@ -140,6 +216,16 @@ def derive_controlled_journal(capture, actors, initial, initial_ids, tm_config, 
         before, after = tick['frame_before'], tick['frame_after']
         if start != cursor or not start <= end <= len(operations) or after != before + 1 or (last_frame is not None and before != last_frame):
             raise ValueError('invalid tick or operation boundaries')
+        if capture['schema'] == 'controlled-tm-mutation-observations-v2':
+            control = tick.get('control_batch')
+            if (not isinstance(control, dict) or control.get('actor_id') != initial_ids.get('expert') or
+                    control.get('requested_control') != tick.get('requested_control') or
+                    control.get('frame_before') != before or control.get('frame_after_response') != before or
+                    control.get('response_errors') != [''] or control.get('tick_return') != after or
+                    control.get('frame_after_tick') != after or
+                    not _valid_observed_control(tick.get('requested_control'), control.get('observed_control')) or
+                    'error' in control):
+                raise ValueError('control batch evidence is missing or inconsistent')
         batch, events, index = operations[start:end], [], 0
         def check(record, operation, label, arguments, response):
             if (record.get('sequence') != start + index or record.get('operation') != operation or

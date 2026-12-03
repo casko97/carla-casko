@@ -9,8 +9,8 @@ import json
 from pathlib import Path
 
 import carla
-import checkpoint_tm_lifecycle_experiment as lifecycle
 import checkpoint_tm_mutation_recorder as capture
+import checkpoint_tm_lifecycle_experiment as lifecycle
 import checkpoint_tm_prefix_reconstruction as reactive
 import checkpoint_fixed_props as fixed_props
 import checkpoint_scenario_bundle as common
@@ -34,7 +34,7 @@ def main():
               'limitations': ['not a Bench2Drive scenario or policy rollout',
                  'only explicitly routed lifecycle operations are observed',
                  'initial actor creation and setup are outside this recording',
-                 'requested controls are not independently captured at the server application path',
+                 'control responses do not prove the physics input or hidden controller state',
                  'void return values do not expose TM internal state',
                  'no sensor queues, contact or ScenarioRunner state are restored',
                  'the projected journal depends on the controlled caller owning all relevant mutations']}
@@ -51,11 +51,12 @@ def main():
         for item in planned['frames']:
             recorder.begin_tick(item['control'])
             lifecycle.apply_events(world, actors, tm, args.tm_port, catalog, planned['tm_config'], item['events'], recorder.invoke)
-            multi.step(client, world, actors, {'expert': item['control']})
-            recorder.end_tick()
+            recorder.apply_control_and_tick(client, actors['expert'])
             source.append(reactive.boundary(world, actors, lifecycle.active_traffic(actors, catalog)))
         trace = recorder.export()
         (args.output_dir / 'mutation_observations.json').write_text(json.dumps(trace, indent=2, allow_nan=False) + '\n')
+        if trace['schema'] != 'controlled-tm-mutation-observations-v2':
+            raise RuntimeError('control batch evidence is missing')
         journal = capture.derive_controlled_journal(trace, planned['actors'], planned['initial'], initial_ids,
                                                     planned['tm_config'], args.tm_port)
         if journal != planned:
@@ -90,7 +91,10 @@ def main():
         boundary_diff = first_difference(boundary, replay[-1])
         suffix_diff = first_difference(suffix, replay_suffix)
         report.update(source_episode=episode, replay_episode=world.id, recorded_ticks=len(trace['ticks']),
-            recorded_operations=len(trace['operations']), operations=[row['operation'] for row in trace['operations']],
+            recorded_operations=len(trace['operations']), control_batches=len(trace['ticks']),
+            all_control_batch_responses_ok=all(tick['control_batch']['response_errors'] == [''] for tick in trace['ticks']),
+            observed_ego_brake_values=sorted({tick['control_batch']['observed_control']['brake'] for tick in trace['ticks']}),
+            operations=[row['operation'] for row in trace['operations']],
             projected_events=[{'tick': i+1, **event} for i, frame in enumerate(journal['frames']) for event in frame['events']],
             prefix_first_difference=prefix_diff, boundary_first_difference=boundary_diff,
             continuation_ticks=len(suffix), continuation_first_difference=suffix_diff)
