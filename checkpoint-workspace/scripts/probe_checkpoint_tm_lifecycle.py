@@ -62,14 +62,24 @@ def step(client, world, actors, catalog, action, queues, capture_front=False):
     return {'state': boundary, 'navigation': nav, 'distance_m': distance}, front
 
 
-def build_journal(world, specs):
-    positions = [multi.spawn_transform(world, spec).location for spec in specs]
-    points = world.get_map().get_spawn_points()
-    candidates = [i for i, point in enumerate(points) if all(point.location.distance(p) > 60.0 for p in positions)]
-    if not candidates:
-        raise RuntimeError('no suitably separated spawn point')
-    later = {'id': 'traffic_new', 'blueprint': 'vehicle.lincoln.mkz_2020',
-             'spawn_index': candidates[0], 'controller': 'traffic_manager'}
+def build_journal(world, specs, close_following=False):
+    if close_following:
+        expert = multi.spawn_transform(world, specs[0])
+        yaw = math.radians(expert.rotation.yaw)
+        pose = {'x': expert.location.x - 10.5 * math.cos(yaw),
+                'y': expert.location.y - 10.5 * math.sin(yaw),
+                'z': expert.location.z, 'pitch': expert.rotation.pitch,
+                'yaw': expert.rotation.yaw, 'roll': expert.rotation.roll}
+        later = {'id': 'traffic_new', 'blueprint': 'vehicle.lincoln.mkz_2020',
+                 'transform': pose, 'controller': 'traffic_manager'}
+    else:
+        positions = [multi.spawn_transform(world, spec).location for spec in specs]
+        points = world.get_map().get_spawn_points()
+        candidates = [i for i, point in enumerate(points) if all(point.location.distance(p) > 60.0 for p in positions)]
+        if not candidates:
+            raise RuntimeError('no suitably separated spawn point')
+        later = {'id': 'traffic_new', 'blueprint': 'vehicle.lincoln.mkz_2020',
+                 'spawn_index': candidates[0], 'controller': 'traffic_manager'}
     actors = list(specs) + [later]
     config = {'auto_lane_change': False, 'distance_to_leading_vehicle': 6.0}
     frames = []
@@ -89,24 +99,28 @@ def main():
     parser.add_argument('--tm-port', required=True, type=int)
     parser.add_argument('--output-dir', required=True, type=Path)
     parser.add_argument('--confirm-dedicated-server', action='store_true', required=True)
+    parser.add_argument('--close-following', action='store_true', help='run the controlled stopped-ego following variant')
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=False)
     client = carla.Client('127.0.0.1', args.port)
     client.set_timeout(360)
     original = client.get_world().get_settings()
     actors, sensors, tm, specs = {}, {}, None, None
-    report = {'scope': 'controlled Town02 reactive TM lifecycle prefix with sensor suite',
+    scope = ('controlled Town02 close-following TM lifecycle prefix with sensor suite' if args.close_following else
+             'controlled Town02 reactive TM lifecycle prefix with sensor suite')
+    report = {'scope': scope,
         'success': False, 'error': None,
         'limitations': ['not a VAD rollout or Bench2Drive scenario',
             'replays commanded lifecycle events and prefix; TM internals are not serialized',
             'no lifecycle changes after the selected boundary',
+            'the distance guard is not a collision detector',
             'sensor queues, camera pixels, contacts and ScenarioRunner state are not restored',
             'speed is a forward-velocity projection, not the benchmark speedometer thread']}
     try:
         print('Creating source episode and lifecycle journal...', flush=True)
         world, guard, specs, actors, tm = reactive.setup(client, 'Town02', args.tm_port, 0)
         source_episode, weather = world.id, common.get_weather(world)
-        journal = build_journal(world, specs)
+        journal = build_journal(world, specs, args.close_following)
         sensors, queues = start_sensors(world, actors['expert'])
         catalog, _ = lifecycle.validate_journal(journal)
         source_prefix, history = [], []
@@ -130,7 +144,7 @@ def main():
         recipe = lifecycle.validate_recipe(recipe)
         raw = (json.dumps(recipe, sort_keys=True, allow_nan=False) + '\n').encode('utf-8')
         (args.output_dir / 'lifecycle_recipe.json').write_bytes(raw)
-        actions = [{'throttle': .35} for _ in range(60)]
+        actions = [{'brake': 1.0} if args.close_following else {'throttle': .35} for _ in range(60)]
         source, source_frames = [], []
         print('Recording source continuation...', flush=True)
         for action in actions:

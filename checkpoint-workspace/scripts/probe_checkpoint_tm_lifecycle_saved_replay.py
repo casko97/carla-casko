@@ -21,7 +21,8 @@ def read_source(path):
     """Validate persisted inputs before connecting to or reloading a server."""
     path = Path(path)
     report = json.loads((path / 'report.json').read_text())
-    if (report.get('scope') != 'controlled Town02 reactive TM lifecycle prefix with sensor suite' or
+    if (report.get('scope') not in ('controlled Town02 reactive TM lifecycle prefix with sensor suite',
+                                        'controlled Town02 close-following TM lifecycle prefix with sensor suite') or
             report.get('success') is not True or type(report.get('source_episode')) is not int):
         raise ValueError('source report is not an accepted lifecycle experiment')
     blobs = {}
@@ -85,9 +86,11 @@ def main():
         'recipe_sha256': source_report['recipe_sha256'], 'source_reference_sha256': source_report['source_reference_sha256'],
         'source_video_sha256': source_report['source_video_sha256'],
         'source_video_history_inferred': source_report['video_source_history_inferred'],
+        'source_scope': source_report['scope'],
         'limitations': ['not a VAD rollout or Bench2Drive scenario',
             'replays commanded lifecycle events and prefix; TM internals are not serialized',
             'no lifecycle changes after the selected boundary',
+            'the distance guard is not a collision detector',
             'sensor queues, camera pixels, contacts and ScenarioRunner state are not restored',
             'source video is re-encoded and not used for state acceptance',
             'speed is a forward-velocity projection, not the benchmark speedometer thread']}

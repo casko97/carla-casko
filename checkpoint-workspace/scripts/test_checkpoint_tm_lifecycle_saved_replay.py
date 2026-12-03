@@ -57,3 +57,16 @@ def test_nonconsecutive_reference_fails_even_with_matching_digest(tmp_path, monk
     monkeypatch.setattr(probe.lifecycle, 'validate_recipe', lambda recipe: recipe)
     with pytest.raises(ValueError, match='nonconsecutive'):
         probe.read_source(tmp_path)
+
+
+def test_close_following_source_is_accepted_without_weakening_integrity_checks(tmp_path, monkeypatch):
+    report = make_source(tmp_path)
+    report['scope'] = 'controlled Town02 close-following TM lifecycle prefix with sensor suite'
+    (tmp_path / 'report.json').write_text(json.dumps(report))
+    monkeypatch.setattr(probe.lifecycle, 'validate_recipe', lambda recipe: recipe)
+    monkeypatch.setattr(probe.multi, 'validate_scenario', lambda *args: None)
+    checked, _, _ = probe.read_source(tmp_path)
+    assert checked['scope'] == report['scope']
+    (tmp_path / 'source_reference.json').write_text('{}')
+    with pytest.raises(ValueError, match='digest mismatch'):
+        probe.read_source(tmp_path)
