@@ -28,10 +28,15 @@ concurrent mutations within that frame.
 
 **This does not serialize or restore sensor queues, image pixels, navigation
 sensor RNG state, the benchmark speedometer thread, VAD hidden state, contacts,
-actor lifecycle, or ScenarioRunner state.** The existing seven-camera recipe
-is not yet supported by a fresh-episode reconstruction API; the standard
-reconstruct path intentionally rejects experimental sensor recipes. It must
-not be enabled for normal VAD/Bench2Drive feedback collection.
+actor lifecycle, or ScenarioRunner state.** The standard reconstruct path
+continues to reject experimental sensor recipes. The separate guarded
+`checkpoint_vad_sensor_experiment.reconstruct` method supports this controlled
+seven-camera recipe by reloading the world and replaying its recorded prefix.
+It requires caller-supplied sensor start/stop and per-tick callbacks, checks
+that each prefix action advances exactly one frame, and rejects a different
+sampled boundary or changed selected artifact fingerprint. It does not
+serialize TM internals or prove an exact hidden simulator state. It must not
+be enabled for normal VAD/Bench2Drive feedback collection.
 
 ## Controlled verification
 
@@ -64,4 +69,49 @@ PYTHONPATH=/path/to/carla.egg:/path/to/PythonAPI/examples python \
   probe_checkpoint_vad_sensor_experiment.py --port 56000 --tm-port 10600 \
   --confirm-dedicated-server --output /tmp/sensor-checkpoint-report.json \
   --video /tmp/sensor-checkpoint-comparison.mp4
+```
+
+## Fresh-episode and saved-recipe verification
+
+`probe_checkpoint_vad_fresh_episode.py` records a 21-tick brake prefix, takes
+a controlled checkpoint, records a 60-tick throttle continuation, then reloads
+Town02 and reconstructs the prefix with the guarded sensor suite. It compares
+the sampled boundary and continuation state exactly, reports GPS, IMU and
+projected speed errors per component, and writes a front-camera side-by-side
+video. The video has 20 source-only frames before the anchor and 60 frames
+after it. Camera pixel differences are reported on JPEG-decoded images; they
+do not determine state acceptance. The probe saves the recipe, continuation
+actions and source reference with digests in the report.
+
+On 2026-12-02, the controlled fresh-episode test matched the boundary and all
+60 sampled continuation states exactly. Every reported GNSS, IMU and projected
+speed error component was zero. Its JPEG-decoded front-camera mean absolute
+component error was 4.05 on a 0–255 scale; pixels were not required to match.
+The minimum sampled vehicle-center distance was 10.22 m, with no tested
+contact. The comparison video decoded as 80 H.264 frames at 20 fps, and its
+reconstruction panel was blank during the 20 pre-anchor frames.
+
+`probe_checkpoint_vad_saved_replay.py` validates the saved recipe, actions,
+reference digests and consecutive source frame numbers before contacting a
+server. In two separate processes on fresh servers, it rebuilt the saved
+21-tick prefix and matched the boundary, 60 sampled continuation states and
+all reported navigation components. The final implementation also copies the
+recipe before callbacks execute and rechecks the selected artifact fingerprint
+before accepting the boundary. Its video re-encodes the source panel from the
+earlier comparison; that visual is not used for state acceptance. In the final
+replay, the mean absolute component difference between that 800×450 encoded
+source panel and JPEG-decoded replay was 6.13 on a 0–255 scale; this is a
+different measurement from the full-resolution JPEG comparison above. These
+are controlled results with `-CheckpointFixedNoSleep`, not Bench2Drive
+scenario reconstruction, VAD reproduction or sensor-state serialization.
+
+```sh
+PYTHONPATH=/path/to/carla.egg:/path/to/PythonAPI/examples python \
+  probe_checkpoint_vad_fresh_episode.py --port 56000 --tm-port 10600 \
+  --confirm-dedicated-server --output-dir /tmp/sensor-fresh-source
+# Run on another dedicated, fresh server:
+PYTHONPATH=/path/to/carla.egg:/path/to/PythonAPI/examples python \
+  probe_checkpoint_vad_saved_replay.py --source /tmp/sensor-fresh-source \
+  --port 56000 --tm-port 10600 --confirm-dedicated-server \
+  --output-dir /tmp/sensor-saved-replay
 ```

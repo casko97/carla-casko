@@ -4,10 +4,13 @@ This is limited to the controlled fixed-prop two-controller workflow. It
 does not capture sensor queues, simulator contacts or ScenarioRunner state.
 """
 import copy
+import json
 import math
 
 import carla
 import numpy as np
+import checkpoint_fixed_props as fixed_props
+import checkpoint_scenario_bundle as common
 import checkpoint_tm_prefix_reconstruction as reactive
 import checkpoint_navigation_experiment as navigation
 import checkpoint_six_camera_experiment as six
@@ -96,3 +99,67 @@ def prepare_running_checkpoint(client, world, tm, actors, guard, specs, seed, pr
     recipe['experimental_navigation'] = navigation.navigation_config()
     reactive.validate_recipe(recipe, allow_experimental_camera=True)
     return recipe, slot
+
+
+def validate_recipe(recipe):
+    """Accept only this explicitly declared experimental sensor configuration."""
+    reactive.validate_recipe(recipe, allow_experimental_camera=True)
+    experimental_keys = {key for key in recipe if key.startswith('experimental_')}
+    if experimental_keys != {'experimental_cameras', 'experimental_navigation'}:
+        raise ValueError('unexpected experimental sensor recipe fields')
+    try:
+        actual = json.dumps(recipe['experimental_cameras'], sort_keys=True, allow_nan=False)
+        expected = json.dumps(camera_configs(), sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('invalid experimental camera configuration') from exc
+    if actual != expected:
+        raise ValueError('unsupported experimental VAD camera configuration')
+    navigation.validate_navigation_config(recipe['experimental_navigation'])
+    return recipe
+
+
+def reconstruct(client, recipe, tm_port, *, start_sensors, replay_tick, close_sensors):
+    """Rebuild a controlled recipe in a fresh episode using caller-owned callbacks.
+
+    This reloads the target world. Call only on a dedicated server. The
+    callbacks must create/drain the declared suite, advance exactly one tick
+    per recorded control, and clean up their sensors. The caller owns the
+    returned session and must stop/destroy its sensors and TM vehicles.
+    Sensor internals, arbitrary world state and ScenarioRunner are not restored.
+    """
+    try:
+        recipe = json.loads(json.dumps(recipe, sort_keys=True, allow_nan=False))
+    except (TypeError, ValueError) as exc:
+        raise ValueError('recipe must be finite JSON data') from exc
+    validate_recipe(recipe)
+    if not all(callable(fn) for fn in (start_sensors, replay_tick, close_sensors)):
+        raise ValueError('sensor and tick callbacks must be callable')
+    actors, sensors, tm, specs = {}, {}, None, None
+    try:
+        world, guard, specs, actors, tm = reactive.setup(client, recipe['map'], tm_port,
+            recipe['tm_seed'], recipe['actors'], recipe['initial_weather'], recipe.get('tm_config'))
+        if fixed_props.canonical(guard['records']) != recipe['fixed_props']:
+            raise RuntimeError('fixed map props differ')
+        sensors, sensor_context = start_sensors(world, actors['expert'])
+        episode = world.id
+        for action in recipe['prefix']:
+            frame = world.get_snapshot().frame
+            replay_tick(client, world, actors, action, sensor_context)
+            if world.id != episode or world.get_snapshot().frame != frame + 1:
+                raise RuntimeError('prefix callback did not advance exactly one frame')
+        slot = VADSensorCheckpoint(client, world, tm, actors, guard, sensors)
+        frame = slot.capture()
+        observed = reactive.boundary(world, actors, reactive.traffic_labels(specs))
+        if world.get_snapshot().frame != frame or observed != recipe['boundary']:
+            raise RuntimeError('reconstructed checkpoint boundary differs')
+        if common.fingerprint(recipe['map']) != recipe['identity']:
+            raise RuntimeError('selected artifacts changed during reconstruction')
+        return world, actors, tm, sensors, sensor_context, slot
+    except Exception:
+        try:
+            if sensors:
+                close_sensors(sensors)
+        finally:
+            if actors:
+                reactive.close(tm, actors, tm_port, reactive.traffic_labels(specs))
+        raise
