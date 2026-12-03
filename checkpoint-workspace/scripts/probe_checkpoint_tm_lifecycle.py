@@ -24,7 +24,9 @@ from probe_checkpoint_vad_sensor_experiment import first_difference, start_senso
 from probe_checkpoint_vad_fresh_episode import close_sensors, write_video
 
 
-def step(client, world, actors, catalog, action, queues, capture_front=False):
+def step(client, world, actors, catalog, action, queues, capture_front=False, capture_camera='CAM_FRONT'):
+    if capture_camera not in ('CAM_FRONT', 'bev'):
+        raise ValueError('unsupported comparison camera')
     multi.step(client, world, actors, {'expert': action})
     frame = world.get_snapshot().frame
     front, nav = None, {}
@@ -44,7 +46,7 @@ def step(client, world, actors, catalog, action, queues, capture_front=False):
             elif name == 'IMU':
                 nav[name] = [data.accelerometer.x, data.accelerometer.y, data.accelerometer.z,
                              data.gyroscope.x, data.gyroscope.y, data.gyroscope.z, data.compass]
-            elif name == 'CAM_FRONT' and capture_front:
+            elif name == capture_camera and capture_front:
                 image = np.frombuffer(data.raw_data, dtype=np.uint8).reshape(data.height, data.width, 4)[:, :, :3]
                 ok, encoded = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 95])
                 if not ok:
