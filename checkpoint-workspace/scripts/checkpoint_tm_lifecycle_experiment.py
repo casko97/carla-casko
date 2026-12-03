@@ -88,28 +88,42 @@ def validate_recipe(recipe):
     return copy.deepcopy(recipe)
 
 
-def apply_events(world, actors, tm, tm_port, catalog, tm_config, events):
-    """Apply one validated event batch without intentionally advancing time."""
+def apply_events(world, actors, tm, tm_port, catalog, tm_config, events, invoke=None):
+    """Apply one validated event batch without intentionally advancing time.
+
+    An optional controlled caller may observe each issued operation. This does
+    not intercept external mutations or establish server-side hidden state.
+    """
+    if invoke is None:
+        def invoke(operation, label, arguments, action):
+            return action()
     frame = world.get_snapshot().frame
     for event in events:
         label = event['label']
         if event['action'] == 'spawn':
             if label in actors:
                 raise RuntimeError('cannot spawn live actor {}'.format(label))
-            actor = multi.spawn_actors(world, [catalog[label]])[label]
+            actor = invoke('spawn', label, {'spec': catalog[label]},
+                           lambda: multi.spawn_actors(world, [catalog[label]]))[label]
             actors[label] = actor
-            actor.set_autopilot(True, tm_port)
+            invoke('autopilot', label, {'actor_id': actor.id, 'enabled': True, 'tm_port': tm_port},
+                   lambda: actor.set_autopilot(True, tm_port))
             config = tm_config[label]
-            tm.auto_lane_change(actor, config['auto_lane_change'])
-            tm.distance_to_leading_vehicle(actor, config['distance_to_leading_vehicle'])
+            invoke('auto_lane_change', label, {'actor_id': actor.id, 'enabled': config['auto_lane_change']},
+                   lambda: tm.auto_lane_change(actor, config['auto_lane_change']))
+            invoke('distance_to_leading_vehicle', label,
+                   {'actor_id': actor.id, 'distance': config['distance_to_leading_vehicle']},
+                   lambda: tm.distance_to_leading_vehicle(actor, config['distance_to_leading_vehicle']))
             if 'speed_difference' in config:
-                tm.vehicle_percentage_speed_difference(actor, config['speed_difference'])
+                invoke('speed_difference', label, {'actor_id': actor.id, 'percentage': config['speed_difference']},
+                       lambda: tm.vehicle_percentage_speed_difference(actor, config['speed_difference']))
         elif event['action'] == 'destroy':
             if label not in actors:
                 raise RuntimeError('cannot destroy absent actor {}'.format(label))
             actor = actors[label]
-            actor.set_autopilot(False, tm_port)
-            if not actor.destroy():
+            invoke('autopilot', label, {'actor_id': actor.id, 'enabled': False, 'tm_port': tm_port},
+                   lambda: actor.set_autopilot(False, tm_port))
+            if not invoke('destroy', label, {'actor_id': actor.id}, actor.destroy):
                 raise RuntimeError('destroy failed for {}'.format(label))
             del actors[label]
         else:
