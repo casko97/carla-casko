@@ -279,6 +279,10 @@ public:
 
       server->bind("save_checkpoint", [=]() -> bool { return tm->SaveCheckpoint(); });
       server->bind("restore_checkpoint", [=]() -> bool { return tm->RestoreCheckpoint(); });
+      server->bind("diagnostic_restore_pid", [=](uint64_t frame,
+          const std::vector<DiagnosticPIDEntry> &entries) -> bool {
+        return tm->RestoreDiagnosticPID(frame, entries);
+      });
 
       /// Method to check server is alive or not.
       server->bind("health_check_remote_TM", [=](){});

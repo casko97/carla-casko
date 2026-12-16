@@ -5,6 +5,8 @@
 // For a copy, see <https://opensource.org/licenses/MIT>.
 
 #include <algorithm>
+#include <cmath>
+#include <unordered_set>
 
 #include "carla/Logging.h"
 
@@ -100,6 +102,42 @@ bool TrafficManagerLocal::RestoreCheckpointForCoordinator(const Checkpoint &chec
   motion_plan_stage.RestoreCheckpoint(motion);
   alsm.RestoreCheckpoint(lifecycle);
   marked_for_removal = checkpoint.marked_for_removal;
+  return true;
+}
+
+// Diagnostic partial PID override. The external coordinator must exclude all
+// world ticks and actor/TM lifecycle changes until the following TM tick.
+// This restores no route buffers, collision locks, RNG or other stage state.
+bool TrafficManagerLocal::RestoreDiagnosticPID(
+    uint64_t expected_frame, const std::vector<DiagnosticPIDEntry> &entries) {
+  std::lock_guard<std::mutex> checkpoint_lock(checkpoint_mutex);
+  std::lock_guard<std::mutex> lock(registration_mutex);
+  const auto settings = world.GetSettings();
+  if (entries.empty() || !parameters.GetSynchronousMode() || !settings.synchronous_mode ||
+      !settings.fixed_delta_seconds || step_begin.load() || step_end.load() ||
+      !worker_waiting_synchronously.load() || !local_map) return false;
+  const auto timestamp = world.GetSnapshot().GetTimestamp();
+  if (timestamp.frame != expected_frame) return false;
+  const auto registered = registered_vehicles.GetIDList();
+  auto motion = motion_plan_stage.CaptureCheckpoint();
+  std::unordered_set<ActorId> seen;
+  for (const auto &entry : entries) {
+    const auto raw_id = std::get<0>(entry);
+    const auto id = static_cast<ActorId>(raw_id);
+    const auto angular = std::get<1>(entry);
+    const auto velocity = std::get<2>(entry);
+    const auto steer = std::get<3>(entry);
+    if (static_cast<uint64_t>(id) != raw_id || !seen.insert(id).second ||
+        std::find(registered.begin(), registered.end(), id) == registered.end() ||
+        !std::isfinite(angular) || !std::isfinite(velocity) || !std::isfinite(steer) ||
+        steer < -1.0f || steer > 1.0f || motion.pid_state_map.find(id) == motion.pid_state_map.end())
+      return false;
+    // PID::RunStep uses the three values, not the timestamp. Rebase the entry
+    // to the target boundary rather than transferring a source clock.
+    motion.pid_state_map.at(id) = StateEntry{timestamp, angular, velocity, steer};
+  }
+  if (world.GetSnapshot().GetTimestamp().frame != timestamp.frame) return false;
+  motion_plan_stage.RestoreCheckpoint(motion);
   return true;
 }
 

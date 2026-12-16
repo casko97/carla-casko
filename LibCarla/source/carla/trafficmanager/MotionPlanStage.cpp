@@ -5,6 +5,11 @@
 // For a copy, see <https://opensource.org/licenses/MIT>.
 
 #include <limits>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
+#include <mutex>
 
 #include "carla/client/TrafficSign.h"
 #include "carla/client/TrafficLight.h"
@@ -215,6 +220,72 @@ void MotionPlanStage::Update(const unsigned long index) {
       vehicle_control.steer = actuation_signal.steer;
 
       output_array.at(index) = carla::rpc::Command::ApplyVehicleControl(actor_id, vehicle_control);
+
+      // Opt-in diagnostic only. This records observed TM decisions; it is not
+      // a checkpoint or a complete ordering of simulator commands.
+      if (const char *trace_path = std::getenv("CARLA_TM_DIAGNOSTIC_TRACE")) {
+        static std::mutex trace_mutex;
+        std::lock_guard<std::mutex> trace_lock(trace_mutex);
+        std::ofstream trace(trace_path, std::ios::out | std::ios::app);
+        if (trace) {
+          auto number = [&trace](double value) {
+            if (std::isfinite(value)) trace << std::setprecision(17) << value;
+            else trace << "null";
+          };
+          trace << "{\"frame\":" << current_timestamp.frame
+                << ",\"actor_id\":" << actor_id
+                << ",\"vehicle_speed\":"; number(vehicle_speed);
+          trace << ",\"speed_limit_kmh\":"; number(vehicle_speed_limit);
+          trace << ",\"max_target_velocity\":"; number(max_target_velocity);
+          trace << ",\"dynamic_target_velocity\":"; number(dynamic_target_velocity);
+          trace << ",\"collision_hazard\":" << (collision_hazard.hazard ? "true" : "false")
+                << ",\"collision_actor_id\":" << collision_hazard.hazard_actor_id
+                << ",\"collision_margin\":"; number(collision_hazard.available_distance_margin);
+          trace << ",\"traffic_light_hazard\":" << (tl_hazard ? "true" : "false")
+                << ",\"safe_after_junction\":" << (safe_after_junction ? "true" : "false")
+                << ",\"collision_emergency_stop\":" << (collision_emergency_stop ? "true" : "false")
+                << ",\"velocity_deviation\":"; number(velocity_deviation);
+          trace << ",\"previous_velocity_deviation\":"; number(previous_state.velocity_deviation);
+          trace << ",\"angular_deviation\":"; number(angular_deviation);
+          trace << ",\"previous_pid_state\":{\"frame\":" << previous_state.time_instance.frame
+                << ",\"elapsed_seconds\":"; number(previous_state.time_instance.elapsed_seconds);
+          trace << ",\"delta_seconds\":"; number(previous_state.time_instance.delta_seconds);
+          trace << ",\"platform_timestamp\":"; number(previous_state.time_instance.platform_timestamp);
+          trace << ",\"angular_deviation\":"; number(previous_state.angular_deviation);
+          trace << ",\"velocity_deviation\":"; number(previous_state.velocity_deviation);
+          trace << ",\"steer\":"; number(previous_state.steer);
+          trace << "}";
+          trace << ",\"throttle\":"; number(vehicle_control.throttle);
+          trace << ",\"brake\":"; number(vehicle_control.brake);
+          trace << ",\"steer\":"; number(vehicle_control.steer);
+          trace << ",\"vehicle_location\":["; number(vehicle_location.x); trace << ",";
+          number(vehicle_location.y); trace << ","; number(vehicle_location.z); trace << "]";
+          trace << ",\"hero_location\":["; number(hero_location.x); trace << ",";
+          number(hero_location.y); trace << ","; number(hero_location.z); trace << "]";
+          trace << ",\"distance_to_leading\":"; number(parameters.GetDistanceToLeadingVehicle(actor_id));
+          trace << ",\"overlap_actor_ids\":[";
+          bool first_overlap = true;
+          for (const ActorId overlap : track_traffic.GetOverlappingVehicles(actor_id)) {
+            if (!first_overlap) trace << ",";
+            trace << overlap;
+            first_overlap = false;
+          }
+          trace << "],\"overlap_kinematics\":[";
+          bool first_kinematic = true;
+          for (const ActorId overlap : track_traffic.GetOverlappingVehicles(actor_id)) {
+            if (!simulation_state.ContainsActor(overlap)) continue;
+            const auto position = simulation_state.GetLocation(overlap);
+            const auto velocity = simulation_state.GetVelocity(overlap);
+            if (!first_kinematic) trace << ",";
+            trace << "{\"id\":" << overlap << ",\"position\":[";
+            number(position.x); trace << ","; number(position.y); trace << ","; number(position.z);
+            trace << "],\"velocity\":["; number(velocity.x); trace << ",";
+            number(velocity.y); trace << ","; number(velocity.z); trace << "]}";
+            first_kinematic = false;
+          }
+          trace << "]}\n";
+        }
+      }
 
       // Updating PID state.
       current_state.steer = actuation_signal.steer;

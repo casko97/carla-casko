@@ -7,6 +7,8 @@
 #pragma once
 
 #include <memory>
+#include <tuple>
+#include <vector>
 #include "carla/client/Actor.h"
 #include "carla/trafficmanager/SimpleWaypoint.h"
 
@@ -19,6 +21,8 @@ using Route = std::vector<uint8_t>;
 using WaypointPtr = carla::SharedPtr<carla::client::Waypoint>;
 using Action = std::pair<RoadOption, WaypointPtr>;
 using ActionBuffer = std::vector<Action>;
+// Diagnostic only: target actor ID, angular deviation, velocity deviation, steer.
+using DiagnosticPIDEntry = std::tuple<uint64_t, float, float, float>;
 
 
 /// The function of this class is to integrate all the various stages of
@@ -172,6 +176,10 @@ public:
   virtual ActionBuffer GetActionBuffer(const ActorId &actor_id) = 0;
 
   virtual void ShutDown() = 0;
+
+  // Partial diagnostic override; never a complete TM checkpoint.
+  virtual bool RestoreDiagnosticPID(uint64_t, const std::vector<DiagnosticPIDEntry>&) { return false; }
+
 
 protected:
 

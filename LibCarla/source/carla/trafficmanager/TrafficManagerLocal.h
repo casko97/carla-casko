@@ -158,6 +158,8 @@ public:
   bool RestoreCheckpointForCoordinator(const Checkpoint &checkpoint);
   bool SaveCheckpoint() override;
   bool RestoreCheckpoint() override;
+  bool RestoreDiagnosticPID(uint64_t expected_frame,
+                            const std::vector<DiagnosticPIDEntry> &entries) override;
 
 private:
   std::mutex checkpoint_slot_mutex;
