@@ -22,6 +22,7 @@
 #include <carla/Buffer.h>
 #include <carla/BufferView.h>
 #include <carla/sensor/SensorRegistry.h>
+#include <memory>
 #include <compiler/enable-ue4-macros.h>
 
 // =============================================================================
@@ -101,9 +102,10 @@ void FPixelReader::SendPixelsInRenderThread(TSensor &Sensor, bool use16BitFormat
     return;
   }
 
-  // Associate this capture with the frame that queued it, before the game
-  // thread can advance while the render command is pending.
-  const uint64 CaptureFrame = FCarlaEngine::GetFrameCounter();
+  // Snapshot the complete header on the game thread, when the capture is
+  // queued. The render thread may send pixels after the world advances.
+  auto CaptureStream = std::make_shared<decltype(Sensor.GetDataStream(Sensor))>(
+      Sensor.GetDataStream(Sensor));
   /// Blocks until the render thread has finished all it's tasks.
   Sensor.EnqueueRenderSceneImmediate();
 
@@ -112,7 +114,7 @@ void FPixelReader::SendPixelsInRenderThread(TSensor &Sensor, bool use16BitFormat
   // game-thread.
   ENQUEUE_RENDER_COMMAND(FWritePixels_SendPixelsInRenderThread)
   (
-    [&Sensor, use16BitFormat, CaptureFrame, Conversor = std::move(Conversor)](auto &InRHICmdList) mutable
+    [&Sensor, use16BitFormat, CaptureStream, Conversor = std::move(Conversor)](auto &InRHICmdList) mutable
     {
       TRACE_CPUPROFILER_EVENT_SCOPE_STR("FWritePixels_SendPixelsInRenderThread");
 
@@ -120,7 +122,7 @@ void FPixelReader::SendPixelsInRenderThread(TSensor &Sensor, bool use16BitFormat
       if (!Sensor.IsPendingKill())
       {
         FPixelReader::Payload FuncForSending =
-          [&Sensor, Frame = CaptureFrame, Conversor = std::move(Conversor)](void *LockedData, uint32 Size, uint32 Offset, uint32 ExpectedRowBytes)
+          [&Sensor, CaptureStream, Conversor = std::move(Conversor)](void *LockedData, uint32 Size, uint32 Offset, uint32 ExpectedRowBytes)
           {
             if (Sensor.IsPendingKill()) return;
 
@@ -135,8 +137,7 @@ void FPixelReader::SendPixelsInRenderThread(TSensor &Sensor, bool use16BitFormat
               Size = Converted.Num() * Converted.GetTypeSize();
             }
 
-            auto Stream = Sensor.GetDataStream(Sensor);
-            Stream.SetFrameNumber(Frame);
+            auto &Stream = *CaptureStream;
             auto Buffer = Stream.PopBufferFromPool();
 
             uint32 CurrentRowBytes = ExpectedRowBytes;
