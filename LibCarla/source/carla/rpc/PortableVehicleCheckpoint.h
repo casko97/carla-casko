@@ -14,7 +14,7 @@
 namespace carla {
 namespace rpc {
 
-// Version 2 is an experimental value representation of the existing vehicle
+// Version 3 is an experimental value representation of the existing vehicle
 // slot. It is not a world checkpoint or proof of cross-build compatibility.
 // Position, scale, rotation quaternion (x,y,z,w), linear velocity and angular
 // velocity use native Unreal units: cm, dimensionless, quaternion, cm/s, rad/s.
@@ -45,7 +45,7 @@ struct PortableVehicleDriveState {
 };
 
 struct PortableVehicleCheckpoint {
-  uint32_t version = 2u;
+  uint32_t version = 3u;
   uint32_t physx_major = 3u;
   uint32_t physx_minor = 4u;
   std::string blueprint;
@@ -69,6 +69,8 @@ struct PortableVehicleCheckpoint {
   VehicleControl last_control;
   uint32_t input_priority = 0u;
   uint32_t light_state = 0u;
+  bool has_speed_limit_controller = false;
+  float speed_limit_kmh = 0.0f;
   int32_t rollover_tracker = 0;
   uint32_t failure_state = 0u;
   bool rollover_timer_exists = false;
@@ -88,7 +90,7 @@ struct PortableVehicleCheckpoint {
   // This is a structural check only. An importer must additionally validate
   // numerical ranges, component versions, build/map/blueprint and actor setup.
   bool HasValidShape() const {
-    if (version != 2u || physx_major != 3u || physx_minor != 4u ||
+    if (version != 3u || physx_major != 3u || physx_minor != 4u ||
         position_cm.size() != 3u || rotation_quaternion.size() != 4u || scale.size() != 3u ||
         linear_velocity_cm_s.size() != 3u || angular_velocity_rad_s.size() != 3u ||
         drive.analog_inputs.size() != 16u || wheels.empty() || wheels.size() > 32u ||
@@ -107,6 +109,8 @@ struct PortableVehicleCheckpoint {
     if (!HasValidShape() || !std::isfinite(fixed_delta_seconds) || fixed_delta_seconds <= 0.0 ||
         !std::isfinite(max_substep_delta_time) || max_substep_delta_time <= 0.0 || max_substeps <= 0 ||
         !std::isfinite(wake_counter) || wake_counter < 0.0f ||
+        !std::isfinite(speed_limit_kmh) || speed_limit_kmh < 0.0f ||
+        (!has_speed_limit_controller && speed_limit_kmh != 0.0f) ||
         !std::isfinite(rollover_timer_remaining) || !std::isfinite(rollover_timer_rate) ||
         (rollover_timer_exists && (rollover_timer_remaining < 0.0f || rollover_timer_rate <= 0.0f)) ||
         (rollover_timer_paused && !rollover_timer_exists) ||
@@ -146,7 +150,7 @@ struct PortableVehicleCheckpoint {
       physx_scene_flags, fixed_delta_seconds, max_substep_delta_time, max_substeps, substepping,
       physics_configuration, position_cm, rotation_quaternion, scale, linear_velocity_cm_s,
       angular_velocity_rad_s, awake, wake_counter, input_control, last_control, input_priority,
-      light_state, rollover_tracker, failure_state, rollover_timer_exists, rollover_timer_paused,
+      light_state, has_speed_limit_controller, speed_limit_kmh, rollover_tracker, failure_state, rollover_timer_exists, rollover_timer_paused,
       rollover_timer_remaining, rollover_timer_rate, drive, wheels, movement_floats, movement_bools,
       body_position_physx, body_rotation_quaternion, body_linear_velocity_physx,
       body_angular_velocity_physx, observer_velocity_m_s);

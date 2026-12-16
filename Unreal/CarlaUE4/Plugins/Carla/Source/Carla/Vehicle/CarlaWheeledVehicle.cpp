@@ -38,6 +38,7 @@ static_assert(PX_PHYSICS_VERSION_MAJOR == 3 && PX_PHYSICS_VERSION_MINOR == 4,
 #include "Carla/Util/BoundingBoxCalculator.h"
 #include "Carla/Vegetation/VegetationManager.h"
 #include "Carla/Vehicle/CarlaWheeledVehicle.h"
+#include "Carla/Vehicle/WheeledVehicleAIController.h"
 
 #include <compiler/disable-ue4-macros.h>
 #include <carla/rpc/VehiclePhysicsControl.h>
@@ -72,6 +73,8 @@ struct FVehiclePhysicsCheckpoint
   FVehicleControl InputControl;
   FVehicleControl LastControl;
   FVehicleLightState LightState;
+  bool bHasSpeedLimitController;
+  float SpeedLimitKmh;
   EVehicleInputPriority InputPriority;
   int32 RolloverTracker;
   carla::rpc::VehicleFailureState FailureState;
@@ -174,6 +177,7 @@ bool ACarlaWheeledVehicle::SavePhysicsCheckpoint(const FEpisodeSettings &Setting
 #if !CARLA_CHECKPOINT_PHYSX_WHEEL_INTERNALS
   return false;
 #else
+  const bool DebugSave = FParse::Param(FCommandLine::Get(), TEXT("CheckpointDebugVehicleSave"));
   auto *Movement = GetVehicleMovementComponent();
   auto *Root = Cast<UPrimitiveComponent>(GetRootComponent());
   if (!Settings.bSynchronousMode || !Settings.FixedDeltaSeconds.IsSet() ||
@@ -182,9 +186,21 @@ bool ACarlaWheeledVehicle::SavePhysicsCheckpoint(const FEpisodeSettings &Setting
       !Cast<UDefaultMovementComponent>(BaseMovementComponent) ||
       bAckermannControlActive || VelocityControl->IsActive() ||
       Movement->bUseRVOAvoidance || !CheckpointPropertiesExist(Movement))
+  {
+    if (DebugSave) UE_LOG(LogCarla, Warning, TEXT("VehicleCheckpointSave precondition %s sync=%d fixed=%d movement=%d updated=%d root=%d physics=%d drive=%d vehicle=%d default=%d ackermann=%d velocity=%d rvo=%d properties=%d"),
+      *GetName(), Settings.bSynchronousMode, Settings.FixedDeltaSeconds.IsSet(), Movement != nullptr,
+      Movement && Movement->UpdatedComponent, Root != nullptr, Root && Root->IsSimulatingPhysics(),
+      Movement && Movement->PVehicleDrive, Movement && Movement->PVehicle,
+      Cast<UDefaultMovementComponent>(BaseMovementComponent) != nullptr, bAckermannControlActive,
+      VelocityControl && VelocityControl->IsActive(), Movement && Movement->bUseRVOAvoidance,
+      Movement && CheckpointPropertiesExist(Movement));
     return false;
+  }
   for (const auto &Door : ConstraintDoor)
-    if (Door.Value && Door.Value->IsSimulatingPhysics()) return false;
+    if (Door.Value && Door.Value->IsSimulatingPhysics()) {
+      if (DebugSave) UE_LOG(LogCarla, Warning, TEXT("VehicleCheckpointSave active-door %s"), *GetName());
+      return false;
+    }
 
   auto State = MakeShared<FVehiclePhysicsCheckpoint>();
   if (!GetWorld()) return false;
@@ -197,6 +213,10 @@ bool ACarlaWheeledVehicle::SavePhysicsCheckpoint(const FEpisodeSettings &Setting
   State->InputPriority = InputControl.Priority;
   State->LastControl = LastAppliedControl;
   State->LightState = GetVehicleLightState();
+  const auto *SpeedController = Cast<AWheeledVehicleAIController>(GetController());
+  State->bHasSpeedLimitController = SpeedController != nullptr;
+  State->SpeedLimitKmh = SpeedController ? SpeedController->GetSpeedLimit() : 0.0f;
+  if (!FMath::IsFinite(State->SpeedLimitKmh) || State->SpeedLimitKmh < 0.0f) return false;
   State->RolloverTracker = RolloverBehaviorTracker;
   State->FailureState = FailureState;
   State->PhysicsConfiguration = CheckpointPhysicsConfiguration(*this);
@@ -223,18 +243,22 @@ bool ACarlaWheeledVehicle::SavePhysicsCheckpoint(const FEpisodeSettings &Setting
     State->MovementBools.Add(FindFProperty<FBoolProperty>(Movement->GetClass(), Name)->GetPropertyValue_InContainer(Movement));
 
   FBodyInstance *Body = Root->GetBodyInstance();
-  if (!Body || !Body->IsValidBodyInstance()) return false;
+  if (!Body || !Body->IsValidBodyInstance()) {
+    if (DebugSave) UE_LOG(LogCarla, Warning, TEXT("VehicleCheckpointSave invalid-body %s"), *GetName());
+    return false;
+  }
+  const TCHAR *FailureReason = TEXT("not-entered");
   bool Captured = false;
   FPhysicsCommand::ExecuteRead(Body->ActorHandle, [&](const FPhysicsActorHandle &Actor)
   {
     auto *Drive = Movement->PVehicleDrive;
     auto *RigidActor = FPhysicsInterface::GetPxRigidActor_AssumesLocked(Actor);
     auto *BodyActor = RigidActor ? RigidActor->is<physx::PxRigidDynamic>() : nullptr;
-    if (!BodyActor || Drive->getRigidDynamicActor() != BodyActor) return;
+    if (!BodyActor || Drive->getRigidDynamicActor() != BodyActor) { FailureReason = TEXT("body-drive-mismatch"); return; }
     auto *Scene = BodyActor->getScene();
-    if (!Scene) return;
+    if (!Scene) { FailureReason = TEXT("missing-scene"); return; }
     State->SleepThreshold = BodyActor->getSleepThreshold();
-    if (FixedCheckpointSleepMode() && State->SleepThreshold != 0.0f) return;
+    if (FixedCheckpointSleepMode() && State->SleepThreshold != 0.0f) { FailureReason = TEXT("sleep-threshold"); return; }
     State->BodyPose = BodyActor->getGlobalPose();
     State->BodyLinearVelocity = BodyActor->getLinearVelocity();
     State->BodyAngularVelocity = BodyActor->getAngularVelocity();
@@ -244,7 +268,7 @@ bool ACarlaWheeledVehicle::SavePhysicsCheckpoint(const FEpisodeSettings &Setting
     State->Drive = Drive->mDriveDynData;
     auto &Wheels = Movement->PVehicle->mWheelsDynData;
     const auto *WheelBlocks = Wheels.getWheel4DynData();
-    if (!WheelBlocks) return;
+    if (!WheelBlocks) { FailureReason = TEXT("missing-wheel-blocks"); return; }
     for (physx::PxU32 I = 0; I < Wheels.getNbWheelRotationSpeed(); ++I)
     {
       const auto &Block = WheelBlocks[I / 4];
@@ -255,7 +279,10 @@ bool ACarlaWheeledVehicle::SavePhysicsCheckpoint(const FEpisodeSettings &Setting
     }
     Captured = true;
   });
-  if (!Captured || !GetWorld() || GetWorld()->OriginLocation != State->CapturedOrigin) return false;
+  if (!Captured || !GetWorld() || GetWorld()->OriginLocation != State->CapturedOrigin) {
+    if (DebugSave) UE_LOG(LogCarla, Warning, TEXT("VehicleCheckpointSave physics %s reason=%s captured=%d"), *GetName(), FailureReason, Captured);
+    return false;
+  }
   PhysicsCheckpoint = MoveTemp(State);
   return true;
 #endif
@@ -292,6 +319,8 @@ bool ACarlaWheeledVehicle::ExportPhysicsCheckpoint(carla::rpc::PortableVehicleCh
   Data.last_control = carla::rpc::VehicleControl(State.LastControl);
   Data.input_priority = static_cast<uint32>(State.InputPriority);
   Data.light_state = carla::rpc::VehicleLightState(State.LightState).GetLightStateAsValue();
+  Data.has_speed_limit_controller = State.bHasSpeedLimitController;
+  Data.speed_limit_kmh = State.SpeedLimitKmh;
   Data.rollover_tracker = State.RolloverTracker;
   Data.failure_state = static_cast<uint32>(State.FailureState);
   Data.rollover_timer_exists = State.bRolloverTimerExists;
@@ -331,7 +360,7 @@ bool ACarlaWheeledVehicle::ImportPhysicsCheckpointSlot(const FEpisodeSettings &S
 #if !CARLA_CHECKPOINT_PHYSX_WHEEL_INTERNALS
   return false;
 #else
-  // Version 2 does not encode the capture origin. Export requires a zero
+  // Version 3 does not encode the capture origin. Export requires a zero
   // source origin; import likewise requires a zero target origin.
   if (!Data.HasValidDynamicValues() || !GetWorld() || GetWorld()->OriginLocation != FIntVector::ZeroValue ||
       (Data.light_state & ~0x7ffu) != 0u)
@@ -373,6 +402,8 @@ bool ACarlaWheeledVehicle::ImportPhysicsCheckpointSlot(const FEpisodeSettings &S
   Candidate->LastControl = static_cast<FVehicleControl>(Data.last_control);
   Candidate->InputPriority = static_cast<EVehicleInputPriority>(Data.input_priority);
   Candidate->LightState = static_cast<FVehicleLightState>(carla::rpc::VehicleLightState(Data.light_state));
+  if (Candidate->bHasSpeedLimitController != Data.has_speed_limit_controller) return false;
+  Candidate->SpeedLimitKmh = Data.speed_limit_kmh;
   Candidate->RolloverTracker = Data.rollover_tracker;
   Candidate->FailureState = static_cast<carla::rpc::VehicleFailureState>(Data.failure_state);
   Candidate->bRolloverTimerExists = Data.rollover_timer_exists;
@@ -433,6 +464,9 @@ bool ACarlaWheeledVehicle::RestorePhysicsCheckpoint(const FEpisodeSettings &Sett
   for (const auto &Door : ConstraintDoor)
     if (Door.Value && Door.Value->IsSimulatingPhysics()) return false;
 
+  auto *SpeedController = Cast<AWheeledVehicleAIController>(GetController());
+  if ((SpeedController != nullptr) != PhysicsCheckpoint->bHasSpeedLimitController) return false;
+
   // Check the physics actor before applying the transform and input state.
   // Recheck under the write lock below: this preflight is not a transaction.
   bool BodyMatchesDrive = false;
@@ -456,6 +490,7 @@ bool ACarlaWheeledVehicle::RestorePhysicsCheckpoint(const FEpisodeSettings &Sett
   LastAppliedControl = PhysicsCheckpoint->LastControl;
   RolloverBehaviorTracker = PhysicsCheckpoint->RolloverTracker;
   FailureState = PhysicsCheckpoint->FailureState;
+  if (SpeedController) SpeedController->SetSpeedLimit(PhysicsCheckpoint->SpeedLimitKmh);
   int32 Index = 0;
   for (const TCHAR *Name : CheckpointFloatFields)
     FindFProperty<FFloatProperty>(Movement->GetClass(), Name)->SetPropertyValue_InContainer(Movement, PhysicsCheckpoint->MovementFloats[Index++]);

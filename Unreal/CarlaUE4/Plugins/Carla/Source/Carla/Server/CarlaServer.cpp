@@ -16,6 +16,7 @@
 #include "Carla/Util/RayTracer.h"
 #include "Carla/Vehicle/CarlaWheeledVehicle.h"
 #include "Carla/Sensor/CollisionSensor.h"
+#include "Carla/Sensor/InertialMeasurementUnit.h"
 #include "Carla/Walker/WalkerController.h"
 #include "Carla/Walker/WalkerBase.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -1059,6 +1060,25 @@ BIND_SYNC(is_sensor_enabled_for_ros) << [this](carla::streaming::detail::stream_
     CarlaActor->SetActorGlobalTransform(
         Transform, ETeleportType::TeleportPhysics);
     return R<void>::Success();
+  };
+
+  // Diagnostic only: this does not restore sensor RNG, timing or queued data.
+  BIND_SYNC(seed_imu_location_history_probe) << [this](cr::ActorId ActorId, const std::vector<float> &Values) -> R<bool>
+  {
+    REQUIRE_CARLA_EPISODE();
+    auto *World = Episode->GetWorld();
+    auto *Actor = Episode->FindCarlaActor(ActorId);
+    auto *Imu = Actor && Actor->IsActive() ? Cast<AInertialMeasurementUnit>(Actor->GetActor()) : nullptr;
+    const auto &Settings = Episode->GetSettings();
+    if (!World || World->OriginLocation != FIntVector::ZeroValue || !Settings.bSynchronousMode ||
+        !Settings.FixedDeltaSeconds.IsSet() || !Imu || Values.size() != 7u)
+      return false;
+    for (float Value : Values) if (!FMath::IsFinite(Value)) return false;
+    if (FMath::Abs(Values[6] - Settings.FixedDeltaSeconds.GetValue()) > 0.000001f) return false;
+    // Input locations are CARLA world meters; IMU history is Unreal centimeters.
+    return Imu->SeedDiagnosticLocationHistory(
+        FVector(Values[0] * 100.0f, Values[1] * 100.0f, Values[2] * 100.0f),
+        FVector(Values[3] * 100.0f, Values[4] * 100.0f, Values[5] * 100.0f), Values[6]);
   };
 
   // Narrow diagnostic: character movement velocity and WorldObserver cache only.

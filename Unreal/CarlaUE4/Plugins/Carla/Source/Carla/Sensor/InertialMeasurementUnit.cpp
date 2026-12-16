@@ -182,8 +182,24 @@ float AInertialMeasurementUnit::ComputeCompass()
   return Compass;
 }
 
+bool AInertialMeasurementUnit::SeedDiagnosticLocationHistory(
+    const FVector &Older, const FVector &Latest, float DeltaSeconds)
+{
+  if (bHasPhysicsTick || bDiagnosticHistorySeeded || !GetOwner() ||
+      Older.ContainsNaN() || Latest.ContainsNaN() || !FMath::IsFinite(DeltaSeconds) ||
+      DeltaSeconds <= 0.0f || DeltaSeconds > 1.0f ||
+      FVector::Dist(Older, Latest) > 2000.0f ||
+      FVector::Dist(Latest, GetActorLocation()) > 200.0f)
+    return false;
+  PrevLocation = {Older, Latest};
+  PrevDeltaTime = DeltaSeconds;
+  bDiagnosticHistorySeeded = true;
+  return true;
+}
+
 void AInertialMeasurementUnit::PostPhysTick(UWorld *World, ELevelTick TickType, float DeltaTime)
 {
+  bHasPhysicsTick = true;
   carla::geom::Vector3D Accelerometer = ComputeAccelerometer(DeltaTime);
   carla::geom::Vector3D Gyroscope = ComputeGyroscope();
   float Compass = ComputeCompass();

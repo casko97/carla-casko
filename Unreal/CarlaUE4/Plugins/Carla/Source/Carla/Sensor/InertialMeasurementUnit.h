@@ -36,6 +36,9 @@ public:
 
   virtual void PostPhysTick(UWorld *World, ELevelTick TickType, float DeltaTime) override;
 
+  // Experimental diagnostic: seed location history before the first physics tick.
+  bool SeedDiagnosticLocationHistory(const FVector &Older, const FVector &Latest, float DeltaSeconds);
+
   const carla::geom::Vector3D ComputeAccelerometerNoise(
       const FVector &Accelerometer);
 
@@ -84,5 +87,7 @@ private:
 
   /// Used to compute the acceleration
   float PrevDeltaTime;
+  bool bDiagnosticHistorySeeded = false;
+  bool bHasPhysicsTick = false;
 
 };

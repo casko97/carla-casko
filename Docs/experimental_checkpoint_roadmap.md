@@ -29,16 +29,18 @@ has not been achieved or shown to be achievable bit-for-bit.
    held by controllers. Make vehicle/light/weather state serializable without
    raw pointers and reconstruct it in a fresh episode. Capture actor creation,
    destruction and external commands after the checkpoint in the journal.
-   `PortableVehicleCheckpoint` defines a versioned, pointer-free representation
-   of the current vehicle slot with explicit native units and structural checks.
-   The native vehicle can now export its current in-memory slot into that value
-   representation, including the capture frame and active PhysX flags. The
-   Python vehicle API can export that record to MessagePack bytes, and the
-   single-vehicle harness can write it to a file. Import and fresh-episode
-   restoration are not implemented. An
-   importer must validate all numeric ranges and build, map, blueprint and actor
-   compatibility before changing the simulator; the schema alone is not proof of
-   reproducibility or cross-build compatibility.
+   `PortableVehicleCheckpoint` is an experimental pointer-free vehicle slot
+   with same-build export and import for compatible actors in a fresh episode.
+   Version 3 includes the wheeled-vehicle controller's cached speed limit and
+   controller-presence flag; version 2 payloads are rejected. Both server and
+   Python client must use the matching format. Import validates structural and
+   numeric data and selected actor and build compatibility; it is not proof of
+   full simulator or cross-build equivalence. Controlled tests on 2026-12-15
+   restored a 30 km/h limit after changing the same actor to 60 km/h, and
+   transferred a 30 km/h limit into a fresh process where the target originally
+   reported 90 km/h. The probes are `speed_limit_checkpoint_probe.py` and
+   `cross_process_speed_limit_probe.py` under `PythonAPI/examples`. Contact,
+   actor lifecycle, Traffic Manager state and sensors remain outside that result.
 3. Complete and validate physics scene restoration. The present vehicle slot
    saves selected vehicle and rigid-body dynamics but not PhysX contact
    manifolds, constraint/solver warm-start state, broadphase and ordering, or
@@ -134,3 +136,15 @@ but replaying recorded positions and events is not itself a snapshot of all
 physics, controller, sensor and random state needed for a new physics rollout.
 Until these components and the cross-episode barrier exist, use the current
 harness only as a controlled research prototype on a dedicated server.
+
+The client-side Traffic Manager has an opt-in decision observation in
+`MotionPlanStage.cpp`, enabled by `CARLA_TM_DIAGNOSTIC_TRACE` pointing to a
+writable JSONL path. It records physical-vehicle PID inputs and outputs,
+collision and traffic-light hazard flags, overlap IDs and their observed
+kinematics. It is emitted only for physical-vehicle planning updates, may add
+I/O latency, and does not capture all TM stages, tick ordering or simulator
+state. `hero_location` is only populated by the existing TM implementation
+when dormant-vehicle respawning is enabled; zero does not establish that the
+hero is missing. This is diagnostic evidence, not a checkpoint or a replay
+acceptance criterion. Rebuild the client library and Python extension to use
+it; record the actual client binary separately from the server build.
